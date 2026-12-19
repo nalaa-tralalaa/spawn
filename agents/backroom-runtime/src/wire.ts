@@ -255,14 +255,38 @@ export async function prepareModelRequest(binding: NativeWorkBinding, bindingHas
   }
   // Preserve Pi's ordered tool additions and removals, keeping the selected
   // name as the map key so serialization never reads it from the tool again.
+  // The replay reads toolsAdded/toolsRemoved the way every other
+  // caller-supplied surface in this file is read: dense own-data arrays
+  // and own-data names, keyed by the snapshotted role. Raw iteration
+  // let a hostile iterable yield tools without bound (each retained in
+  // the map before any budget charge) and let accessor names be read
+  // through getters the snapshot discipline exists to refuse.
   const currentTools = new Map<string, Tool>();
   try {
-    for (const message of snapshotMessages) {
-      if (message.role !== 'system') continue;
-      for (const removed of message.toolsRemoved ?? []) currentTools.delete(removed.name);
-      for (const tool of message.toolsAdded ?? []) currentTools.set(tool.name, tool);
+    for (let i = 0; i < snapshotMessages.length; i++) {
+      if (roles[i] !== 'system') continue;
+      const message = snapshotMessages[i] as object;
+      const removedRaw = readOptionalOwnData(message, 'toolsRemoved', 'NATIVE_TOOL_PARAMETERS_INVALID');
+      const addedRaw = readOptionalOwnData(message, 'toolsAdded', 'NATIVE_TOOL_PARAMETERS_INVALID');
+      for (const removed of removedRaw === undefined ? []
+        : readDenseParts(removedRaw, 'NATIVE_TOOL_PARAMETERS_INVALID')) {
+        requireCondition(removed !== null && typeof removed === 'object' && !Array.isArray(removed),
+          'NATIVE_TOOL_PARAMETERS_INVALID');
+        const removedName = readOwnData(removed, 'name', 'NATIVE_TOOL_PARAMETERS_INVALID');
+        requireCondition(typeof removedName === 'string', 'NATIVE_TOOL_PARAMETERS_INVALID');
+        currentTools.delete(removedName);
+      }
+      for (const tool of addedRaw === undefined ? []
+        : readDenseParts(addedRaw, 'NATIVE_TOOL_PARAMETERS_INVALID')) {
+        requireCondition(tool !== null && typeof tool === 'object' && !Array.isArray(tool),
+          'NATIVE_TOOL_PARAMETERS_INVALID');
+        const toolName = readOwnData(tool, 'name', 'NATIVE_TOOL_PARAMETERS_INVALID');
+        requireCondition(typeof toolName === 'string', 'NATIVE_TOOL_PARAMETERS_INVALID');
+        currentTools.set(toolName, tool as Tool);
+      }
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && /^NATIVE_[A-Z_]+$/.test(error.message)) throw error;
     throw new Error('NATIVE_TOOL_PARAMETERS_INVALID');
   }
   // Only the sections that survive replay reach the prompt (a later message
@@ -423,7 +447,8 @@ export async function prepareModelRequest(binding: NativeWorkBinding, bindingHas
   const tools = Array.from(currentTools, ([name, tool]) => {
     requireCondition(tool !== null && typeof tool === 'object' && !Array.isArray(tool), 'NATIVE_TOOL_PARAMETERS_INVALID');
     requireCondition(typeof name === 'string' && TOOL_NAME_PATTERN.test(name), 'NATIVE_TOOL_NAME_INVALID');
-    const { description, parameters } = tool;
+    const description = readOwnData(tool, 'description', 'NATIVE_TOOL_PARAMETERS_INVALID');
+    const parameters = readOwnData(tool, 'parameters', 'NATIVE_TOOL_PARAMETERS_INVALID');
     requireCondition(typeof description === 'string' &&
       parameters !== null && typeof parameters === 'object' && !Array.isArray(parameters),
     'NATIVE_TOOL_PARAMETERS_INVALID');
